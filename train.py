@@ -1,7 +1,8 @@
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import f1_score
+from scipy.sparse import hstack
 
 def main():
     # Load data
@@ -11,27 +12,43 @@ def main():
     X_train, y_train = train['text'], train['label']
     X_val, y_val = val['text'], val['label']
     
-    # Feature Engineering with TF-IDF - optimized parameters
-    vectorizer = TfidfVectorizer(
-        max_features=15000,
-        ngram_range=(1, 2),
+    # Feature Engineering with TF-IDF - word-level features
+    word_vectorizer = TfidfVectorizer(
+        max_features=8000,
+        ngram_range=(1, 3),
         stop_words='english',
-        min_df=1,
-        max_df=0.9,
-        sublinear_tf=True,
-        norm='l2'
+        min_df=2,
+        max_df=0.95,
+        sublinear_tf=True
     )
-    X_train_vec = vectorizer.fit_transform(X_train)
-    X_val_vec = vectorizer.transform(X_val)
+    X_train_word = word_vectorizer.fit_transform(X_train)
+    X_val_word = word_vectorizer.transform(X_val)
     
-    # Train Logistic Regression model with tuned hyperparameters
-    model = LogisticRegression(
-        C=1.0,
-        max_iter=1000,
-        solver='saga',
-        penalty='l2',
+    # Feature Engineering with TF-IDF - character-level features
+    char_vectorizer = TfidfVectorizer(
+        max_features=5000,
+        analyzer='char',
+        ngram_range=(2, 5),
+        min_df=2,
+        max_df=0.95,
+        sublinear_tf=True
+    )
+    X_train_char = char_vectorizer.fit_transform(X_train)
+    X_val_char = char_vectorizer.transform(X_val)
+    
+    # Combine features
+    X_train_vec = hstack([X_train_word, X_train_char])
+    X_val_vec = hstack([X_val_word, X_val_char])
+    
+    # Train Random Forest model with tuned hyperparameters
+    model = RandomForestClassifier(
+        n_estimators=300,
+        max_depth=30,
+        min_samples_split=5,
+        min_samples_leaf=2,
+        max_features='sqrt',
         random_state=42,
-        n_jobs=-1
+        class_weight='balanced'
     )
     model.fit(X_train_vec, y_train)
     
