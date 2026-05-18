@@ -11,16 +11,16 @@ def main():
     X_train, y_train = train['text'], train['label']
     X_val, y_val = val['text'], val['label']
     
-    # Basic Feature Engineering
-    vectorizer = TfidfVectorizer(max_features=1000)
+    # Feature Engineering with TF-IDF
+    vectorizer = TfidfVectorizer(max_features=5000, ngram_range=(1, 2))
     X_train_vec = vectorizer.fit_transform(X_train)
     X_val_vec = vectorizer.transform(X_val)
     
-    # Basic Model
-    model = LogisticRegression(class_weight='balanced')
+    # Train Logistic Regression model
+    model = LogisticRegression(class_weight='balanced', max_iter=1000, C=1.0)
     model.fit(X_train_vec, y_train)
     
-    # Evaluate
+    # Evaluate on validation set
     preds = model.predict(X_val_vec)
     score = f1_score(y_val, preds)
     
