@@ -1,6 +1,6 @@
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
-from xgboost import XGBClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import f1_score
 
 def main():
@@ -11,28 +11,27 @@ def main():
     X_train, y_train = train['text'], train['label']
     X_val, y_val = val['text'], val['label']
     
-    # Feature Engineering with TF-IDF - enhanced parameters
+    # Feature Engineering with TF-IDF - optimized parameters
     vectorizer = TfidfVectorizer(
-        max_features=10000,
-        ngram_range=(1, 3),
+        max_features=15000,
+        ngram_range=(1, 2),
         stop_words='english',
-        min_df=2,
-        max_df=0.95,
-        sublinear_tf=True
+        min_df=1,
+        max_df=0.9,
+        sublinear_tf=True,
+        norm='l2'
     )
     X_train_vec = vectorizer.fit_transform(X_train)
     X_val_vec = vectorizer.transform(X_val)
     
-    # Train XGBoost model with tuned hyperparameters
-    model = XGBClassifier(
-        n_estimators=200,
-        max_depth=6,
-        learning_rate=0.1,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        scale_pos_weight=1,
+    # Train Logistic Regression model with tuned hyperparameters
+    model = LogisticRegression(
+        C=1.0,
+        max_iter=1000,
+        solver='saga',
+        penalty='l2',
         random_state=42,
-        eval_metric='logloss'
+        n_jobs=-1
     )
     model.fit(X_train_vec, y_train)
     
