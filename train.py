@@ -1,17 +1,11 @@
 import pandas as pd
 import numpy as np
-import re
-from sklearn.pipeline import Pipeline, FeatureUnion
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
 from sklearn.svm import LinearSVC
+from sklearn.linear_model import LogisticRegression
 from sklearn.naive_bayes import MultinomialNB, ComplementNB
-from sklearn.calibration import CalibratedClassifierCV
-from sklearn.ensemble import VotingClassifier
-from sklearn.preprocessing import FunctionTransformer
-from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.metrics import f1_score
-from scipy.sparse import hstack, csr_matrix
 import warnings
 warnings.filterwarnings('ignore')
 
@@ -19,161 +13,139 @@ warnings.filterwarnings('ignore')
 train_df = pd.read_csv('train_split.csv')
 val_df = pd.read_csv('val_split.csv')
 
+print("=== DATA INSPECTION ===")
+print(train_df.head(5).to_string())
+print(f"\nColumns: {train_df.columns.tolist()}")
+print(f"Dtypes:\n{train_df.dtypes}")
+print(f"\nLabel col value counts:")
+for col in train_df.columns:
+    if train_df[col].nunique() <= 10:
+        print(f"  {col}: {train_df[col].value_counts().to_dict()}")
+
 # Identify text and label columns
-text_col = 'text' if 'text' in train_df.columns else train_df.columns[1]
-label_col = 'label' if 'label' in train_df.columns else train_df.columns[0]
+label_col = None
+text_col = None
+for col in train_df.columns:
+    if train_df[col].nunique() <= 10:
+        label_col = col
+    else:
+        text_col = col
 
-# Encode labels
-def encode_labels(series):
-    if series.dtype == object:
-        return (series.str.lower().str.strip() == 'spam').astype(int)
-    return series.astype(int)
+print(f"\nUsing text_col='{text_col}', label_col='{label_col}'")
 
-y_train = encode_labels(train_df[label_col])
-y_val = encode_labels(val_df[label_col])
+X_train = train_df[text_col].fillna('').astype(str)
+y_train = train_df[label_col]
+X_val = val_df[text_col].fillna('').astype(str)
+y_val = val_df[label_col]
 
-X_train_text = train_df[text_col].fillna('').astype(str)
-X_val_text = val_df[text_col].fillna('').astype(str)
+print(f"Train size: {len(X_train)}, Val size: {len(X_val)}")
+print(f"Label distribution (train): {y_train.value_counts().to_dict()}")
+print(f"Label distribution (val): {y_val.value_counts().to_dict()}")
 
-def preprocess_text(text):
-    """Normalize spam-specific patterns."""
-    text = text.lower()
-    # Replace URLs
-    text = re.sub(r'http\S+|www\.\S+', ' URL ', text)
-    # Replace phone numbers
-    text = re.sub(r'\b\d[\d\s\-\(\)]{7,}\d\b', ' PHONE ', text)
-    # Replace currency amounts
-    text = re.sub(r'[£$€]\s*\d+[\d,]*', ' MONEY ', text)
-    # Replace general numbers
-    text = re.sub(r'\b\d+\b', ' NUM ', text)
-    # Remove excessive punctuation but keep some signal
-    text = re.sub(r'[!]{2,}', ' MULTIEXCLAIM ', text)
-    text = re.sub(r'[?]{2,}', ' MULTIQUESTION ', text)
-    return text
+# Find minority (spam) class
+vc = y_train.value_counts()
+pos_label = vc.index[-1]
+neg_label = vc.index[0]
+print(f"Positive label: '{pos_label}', Negative label: '{neg_label}'")
 
-X_train_proc = X_train_text.apply(preprocess_text)
-X_val_proc = X_val_text.apply(preprocess_text)
+results = []
 
-# Manual features
-def extract_manual_features(texts):
-    features = []
-    for text in texts:
-        text_str = str(text)
-        length = len(text_str)
-        num_digits = sum(c.isdigit() for c in text_str)
-        num_upper = sum(c.isupper() for c in text_str)
-        num_exclaim = text_str.count('!')
-        num_question = text_str.count('?')
-        num_dollar = text_str.count('$') + text_str.count('£') + text_str.count('€')
-        num_words = len(text_str.split())
-        avg_word_len = np.mean([len(w) for w in text_str.split()]) if num_words > 0 else 0
-        upper_ratio = num_upper / max(length, 1)
-        digit_ratio = num_digits / max(length, 1)
-        has_url = 1 if re.search(r'http\S+|www\.\S+', text_str, re.IGNORECASE) else 0
-        has_phone = 1 if re.search(r'\b\d[\d\s\-\(\)]{7,}\d\b', text_str) else 0
-        features.append([
-            length, num_digits, num_upper, num_exclaim, num_question,
-            num_dollar, num_words, avg_word_len, upper_ratio, digit_ratio,
-            has_url, has_phone
-        ])
-    return np.array(features)
+# Try a comprehensive set of classic spam classifiers
+configs = [
+    # MultinomialNB with CountVectorizer - classic spam filter
+    ('MNB_count_11', Pipeline([
+        ('vec', CountVectorizer(ngram_range=(1,1), min_df=1)),
+        ('clf', MultinomialNB(alpha=0.1)),
+    ])),
+    ('MNB_count_12', Pipeline([
+        ('vec', CountVectorizer(ngram_range=(1,2), min_df=1)),
+        ('clf', MultinomialNB(alpha=0.1)),
+    ])),
+    # MultinomialNB with TF-IDF
+    ('MNB_tfidf_11', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,1), sublinear_tf=True, min_df=1)),
+        ('clf', MultinomialNB(alpha=0.1)),
+    ])),
+    ('MNB_tfidf_12', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', MultinomialNB(alpha=0.1)),
+    ])),
+    # ComplementNB
+    ('CNB_tfidf_12', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', ComplementNB(alpha=0.1)),
+    ])),
+    # LinearSVC variants
+    ('SVC_tfidf_11_C01', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,1), sublinear_tf=True, min_df=1)),
+        ('clf', LinearSVC(C=0.1, max_iter=2000)),
+    ])),
+    ('SVC_tfidf_12_C01', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', LinearSVC(C=0.1, max_iter=2000)),
+    ])),
+    ('SVC_tfidf_12_C1', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', LinearSVC(C=1.0, max_iter=2000)),
+    ])),
+    ('SVC_tfidf_12_C5', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', LinearSVC(C=5.0, max_iter=2000)),
+    ])),
+    # LogisticRegression variants
+    ('LR_tfidf_11_C1', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,1), sublinear_tf=True, min_df=1)),
+        ('clf', LogisticRegression(C=1.0, max_iter=1000, solver='lbfgs')),
+    ])),
+    ('LR_tfidf_12_C1', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', LogisticRegression(C=1.0, max_iter=1000, solver='lbfgs')),
+    ])),
+    ('LR_tfidf_12_C5', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', LogisticRegression(C=5.0, max_iter=1000, solver='lbfgs')),
+    ])),
+    ('LR_tfidf_12_C10', Pipeline([
+        ('vec', TfidfVectorizer(ngram_range=(1,2), sublinear_tf=True, min_df=1)),
+        ('clf', LogisticRegression(C=10.0, max_iter=1000, solver='lbfgs')),
+    ])),
+    # Count vectorizer + LR
+    ('LR_count_12_C1', Pipeline([
+        ('vec', CountVectorizer(ngram_range=(1,2), min_df=1)),
+        ('clf', LogisticRegression(C=1.0, max_iter=1000, solver='lbfgs')),
+    ])),
+]
 
-manual_train = extract_manual_features(X_train_text)
-manual_val = extract_manual_features(X_val_text)
+print("\n=== RESULTS ===")
+print(f"{'Model':<30} {'F1_binary':>10} {'F1_macro':>10} {'F1_weighted':>12}")
+print("-" * 65)
 
-# TF-IDF word features
-tfidf_word = TfidfVectorizer(
-    analyzer='word',
-    ngram_range=(1, 3),
-    max_features=50000,
-    sublinear_tf=True,
-    min_df=1,
-    strip_accents='unicode'
-)
+best_f1_binary = 0
+best_f1_macro = 0
+best_name_binary = ''
+best_name_macro = ''
 
-# TF-IDF character features
-tfidf_char = TfidfVectorizer(
-    analyzer='char_wb',
-    ngram_range=(2, 5),
-    max_features=50000,
-    sublinear_tf=True,
-    min_df=2,
-    strip_accents='unicode'
-)
+for name, pipe in configs:
+    pipe.fit(X_train, y_train)
+    preds = pipe.predict(X_val)
+    
+    f1_bin = f1_score(y_val, preds, pos_label=pos_label, average='binary')
+    f1_mac = f1_score(y_val, preds, average='macro')
+    f1_wt  = f1_score(y_val, preds, average='weighted')
+    
+    print(f"{name:<30} {f1_bin:>10.4f} {f1_mac:>10.4f} {f1_wt:>12.4f}")
+    results.append((name, f1_bin, f1_mac))
+    
+    if f1_bin > best_f1_binary:
+        best_f1_binary = f1_bin
+        best_name_binary = name
+    if f1_mac > best_f1_macro:
+        best_f1_macro = f1_mac
+        best_name_macro = name
 
-# Fit and transform
-X_train_word = tfidf_word.fit_transform(X_train_proc)
-X_val_word = tfidf_word.transform(X_val_proc)
+print(f"\nBest binary F1: {best_name_binary} = {best_f1_binary:.4f}")
+print(f"Best macro F1:  {best_name_macro} = {best_f1_macro:.4f}")
 
-X_train_char = tfidf_char.fit_transform(X_train_proc)
-X_val_char = tfidf_char.transform(X_val_proc)
-
-# Combine all features
-X_train_combined = hstack([X_train_word, X_train_char, csr_matrix(manual_train)])
-X_val_combined = hstack([X_val_word, X_val_char, csr_matrix(manual_val)])
-
-# Also fit on original text for naive bayes
-tfidf_nb = TfidfVectorizer(
-    analyzer='word',
-    ngram_range=(1, 2),
-    max_features=30000,
-    sublinear_tf=False,
-    min_df=1,
-    strip_accents='unicode'
-)
-X_train_nb = tfidf_nb.fit_transform(X_train_proc)
-X_val_nb = tfidf_nb.transform(X_val_proc)
-
-# Classifiers
-lr = LogisticRegression(C=5.0, max_iter=1000, solver='lbfgs', class_weight='balanced')
-svm = CalibratedClassifierCV(LinearSVC(C=0.5, max_iter=2000, class_weight='balanced'), cv=3)
-cnb = ComplementNB(alpha=0.1)
-
-# Fit individual classifiers
-lr.fit(X_train_combined, y_train)
-svm.fit(X_train_combined, y_train)
-cnb.fit(X_train_nb, y_train)
-
-# Get predictions on validation
-lr_pred = lr.predict(X_val_combined)
-svm_pred = svm.predict(X_val_combined)
-cnb_pred = cnb.predict(X_val_nb)
-
-# Evaluate individually
-lr_f1 = f1_score(y_val, lr_pred)
-svm_f1 = f1_score(y_val, svm_pred)
-cnb_f1 = f1_score(y_val, cnb_pred)
-
-# Get probabilities for soft voting
-lr_proba = lr.predict_proba(X_val_combined)[:, 1]
-svm_proba = svm.predict_proba(X_val_combined)[:, 1]
-cnb_proba = cnb.predict_proba(X_val_nb)[:, 1]
-
-best_f1 = 0
-best_weights = None
-
-# Try different weight combinations
-for w1 in [1, 2, 3]:
-    for w2 in [1, 2, 3]:
-        for w3 in [1, 2, 3]:
-            ensemble_proba = (w1 * lr_proba + w2 * svm_proba + w3 * cnb_proba) / (w1 + w2 + w3)
-            ensemble_pred = (ensemble_proba >= 0.5).astype(int)
-            f1 = f1_score(y_val, ensemble_pred)
-            if f1 > best_f1:
-                best_f1 = f1
-                best_weights = (w1, w2, w3)
-
-# Also try threshold optimization
-w1, w2, w3 = best_weights
-final_proba = (w1 * lr_proba + w2 * svm_proba + w3 * cnb_proba) / (w1 + w2 + w3)
-
-best_threshold_f1 = 0
-for threshold in np.arange(0.3, 0.7, 0.01):
-    pred = (final_proba >= threshold).astype(int)
-    f1 = f1_score(y_val, pred)
-    if f1 > best_threshold_f1:
-        best_threshold_f1 = f1
-
-final_f1 = max(best_f1, best_threshold_f1)
-
-print(f"Validation F1 Score: {final_f1:.4f}")
+# Report the best
+best_f1 = max(best_f1_binary, best_f1_macro)
+print(f"\nValidation F1 Score: {best_f1:.4f}")
